@@ -2121,62 +2121,6 @@ drm_output_init_legacy_gamma_size(struct drm_output *output)
 	return 0;
 }
 
-static void
-drm_colorop_3x1d_lut_destroy(struct drm_colorop_3x1d_lut *lut)
-{
-	wl_list_remove(&lut->destroy_listener.link);
-	wl_list_remove(&lut->link);
-	drmModeDestroyPropertyBlob(lut->device->drm.fd, lut->blob_id);
-	free(lut);
-}
-
-static void
-drm_colorop_3x1d_lut_destroy_handler(struct wl_listener *l, void *data)
-{
-	struct drm_colorop_3x1d_lut *lut;
-
-	lut = wl_container_of(l, lut, destroy_listener);
-	assert(lut->xform == data);
-
-	drm_colorop_3x1d_lut_destroy(lut);
-}
-
-static struct drm_colorop_3x1d_lut *
-drm_colorop_3x1d_lut_search(struct drm_device *device,
-			    struct weston_color_transform *xform,
-			    uint32_t lut_len)
-{
-	struct drm_colorop_3x1d_lut *lut;
-
-	wl_list_for_each(lut, &device->drm_colorop_3x1d_lut_list, link)
-		if (lut->xform == xform && lut->lut_len == lut_len)
-			return lut;
-
-	return NULL;
-}
-
-static struct drm_colorop_3x1d_lut *
-drm_colorop_3x1d_lut_create(struct weston_color_transform *xform,
-			    struct drm_device *device, uint32_t lut_len,
-			    uint32_t blob_id)
-{
-	struct drm_colorop_3x1d_lut *lut;
-
-	lut = xzalloc(sizeof(*lut));
-
-	lut->device = device;
-	lut->blob_id = blob_id;
-	lut->xform = xform;
-	lut->lut_len = lut_len;
-
-	wl_list_insert(&device->drm_colorop_3x1d_lut_list, &lut->link);
-
-	lut->destroy_listener.notify = drm_colorop_3x1d_lut_destroy_handler;
-	wl_signal_add(&lut->xform->destroy_signal, &lut->destroy_listener);
-
-	return lut;
-}
-
 static struct weston_vec3f *
 lut_3x1d_from_blend_to_output(struct weston_compositor *compositor,
 			      struct weston_color_transform *xform,
