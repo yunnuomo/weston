@@ -56,17 +56,20 @@ drm_colorop_3x1d_lut_destroy_handler(struct wl_listener *l, void *data)
  *
  * \param device The DRM device in which we want to look for the colorop.
  * \param xform The xform from which the LUT comes from.
+ * \param origin What color object originated the 3x1D LUT.
  * \param lut_len How many taps each of the 1D LUT has.
  */
 struct drm_colorop_3x1d_lut *
 drm_colorop_3x1d_lut_search(struct drm_device *device,
 			    struct weston_color_transform *xform,
+			    enum drm_colorop_3x1d_lut_origin origin,
 			    uint32_t lut_len)
 {
 	struct drm_colorop_3x1d_lut *lut;
 
 	wl_list_for_each(lut, &device->drm_colorop_3x1d_lut_list, link)
-		if (lut->xform == xform && lut->lut_len == lut_len)
+		if (lut->xform == xform && lut->origin == origin &&
+		    lut->lut_len == lut_len)
 			return lut;
 
 	return NULL;
@@ -76,28 +79,32 @@ drm_colorop_3x1d_lut_search(struct drm_device *device,
  * Create a 3x1D LUT colorop.
  *
  * A Weston colorop is an object associated to a color object from struct
- * weston_color_transform and that can be used to program KMS color operations.
+ * weston_color_transform (or the xform itself, when it gets decomposed to
+ * shaper + 3D LUT) and that can be used to program KMS color operations.
  *
+ * \param device The DRM device in which this colorop is stored.
  * \param xform The xform from which the LUT comes from. The colorop matches its
  * lifetime.
- * \param device The DRM device in which this colorop is stored.
+ * \param origin What color object originated the 3x1D LUT.
  * \param lut_len The number of taps for each of the 1D LUT.
  * \param blob_id The KMS blob id (associated to the DRM device).
  * \return The 3x1D LUT colorop.
  */
 struct drm_colorop_3x1d_lut *
-drm_colorop_3x1d_lut_create(struct weston_color_transform *xform,
-			    struct drm_device *device, uint32_t lut_len,
-			    uint32_t blob_id)
+drm_colorop_3x1d_lut_create(struct drm_device *device,
+			    struct weston_color_transform *xform,
+			    enum drm_colorop_3x1d_lut_origin origin,
+			    uint32_t lut_len, uint32_t blob_id)
 {
 	struct drm_colorop_3x1d_lut *lut;
 
 	lut = xzalloc(sizeof(*lut));
 
 	lut->device = device;
-	lut->blob_id = blob_id;
 	lut->xform = xform;
+	lut->origin = origin;
 	lut->lut_len = lut_len;
+	lut->blob_id = blob_id;
 
 	wl_list_insert(&device->drm_colorop_3x1d_lut_list, &lut->link);
 

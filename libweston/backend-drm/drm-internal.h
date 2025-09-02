@@ -358,6 +358,12 @@ struct drm_output_state {
 	bool tear;
 };
 
+enum drm_colorop_3x1d_lut_origin {
+	DRM_COLOROP_3X1D_LUT_ORIGIN_PRE_CURVE = 0,
+	DRM_COLOROP_3X1D_LUT_ORIGIN_POST_CURVE,
+	DRM_COLOROP_3X1D_LUT_ORIGIN_XFORM,
+};
+
 struct drm_colorop_3x1d_lut {
 	/* drm_device::drm_colorop_3x1d_lut_list */
 	struct wl_list link;
@@ -366,6 +372,8 @@ struct drm_colorop_3x1d_lut {
 	/* Lifetime matches the xform. */
 	struct weston_color_transform *xform;
 	struct wl_listener destroy_listener;
+
+	enum drm_colorop_3x1d_lut_origin origin;
 
 	uint32_t lut_len;
 
@@ -740,13 +748,15 @@ drm_output_get_plane_type_name(struct drm_plane *p)
 }
 
 struct drm_colorop_3x1d_lut *
-drm_colorop_3x1d_lut_create(struct weston_color_transform *xform,
-			    struct drm_device *device, uint32_t lut_len,
-			    uint32_t blob_id);
+drm_colorop_3x1d_lut_create(struct drm_device *device,
+			    struct weston_color_transform *xform,
+			    enum drm_colorop_3x1d_lut_origin origin,
+			    uint32_t lut_len, uint32_t blob_id);
 
 struct drm_colorop_3x1d_lut *
 drm_colorop_3x1d_lut_search(struct drm_device *device,
 			    struct weston_color_transform *xform,
+			    enum drm_colorop_3x1d_lut_origin origin,
 			    uint32_t lut_len);
 
 struct drm_crtc *
