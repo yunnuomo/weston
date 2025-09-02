@@ -3930,6 +3930,7 @@ drm_destroy(struct weston_backend *backend)
 		drm_writeback_destroy(writeback);
 
 	weston_assert_true(ec, wl_list_empty(&b->drm->drm_colorop_3x1d_lut_list));
+	weston_assert_true(ec, wl_list_empty(&b->drm->drm_colorop_matrix_list));
 
 #ifdef BUILD_DRM_GBM
 	if (b->gbm)
@@ -4369,6 +4370,7 @@ drm_device_create(struct drm_backend *backend, const char *name)
 	create_sprites(device);
 
 	wl_list_init(&device->drm_colorop_3x1d_lut_list);
+	wl_list_init(&device->drm_colorop_matrix_list);
 
 	wl_list_init(&device->writeback_connector_list);
 	if (drm_backend_discover_connectors(device, udev_device, res) < 0) {
@@ -4575,6 +4577,7 @@ drm_backend_create(struct weston_compositor *compositor,
 	create_sprites(b->drm);
 
 	wl_list_init(&device->drm_colorop_3x1d_lut_list);
+	wl_list_init(&device->drm_colorop_matrix_list);
 
 	if (udev_input_init(&b->input,
 			    compositor, b->udev, seat_id,

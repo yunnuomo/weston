@@ -177,7 +177,245 @@ drm_plane_release_color_pipelines(struct drm_plane *plane)
 {
 }
 
+void
+drm_color_pipeline_state_destroy(struct drm_color_pipeline_state *state)
+{
+}
+
+struct drm_color_pipeline_state *
+drm_color_pipeline_state_from_xform(struct drm_plane *plane,
+				    struct weston_color_transform *xform,
+				    const char *indent)
+{
+	return NULL;
+}
+
+enum wdrm_colorop_curve_1d
+weston_tf_to_colorop_curve(const struct weston_color_tf_info *tf_info,
+			   enum weston_tf_direction tf_direction)
+{
+	return WDRM_COLOROP_CURVE_1D__COUNT;
+}
+
 #else /* DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE */
+
+enum allow_lower_curve_policy {
+	NOT_ALLOW_LOWER_CURVE = false,
+	YES_ALLOW_LOWER_CURVE = true,
+};
+
+static const char *
+allow_lower_curve_policy_str(enum allow_lower_curve_policy policy)
+{
+	switch (policy) {
+	case NOT_ALLOW_LOWER_CURVE:
+		return "not allow lower curve";
+	case YES_ALLOW_LOWER_CURVE:
+		return "allow lower curve";
+	}
+	return "???";
+}
+
+static struct drm_colorop_3x1d_lut *
+drm_colorop_3x1d_lut_from_curve(struct drm_device *device,
+				struct weston_color_transform *xform,
+				enum weston_color_curve_step step,
+				uint32_t lut_len)
+{
+	struct weston_compositor *compositor = xform->cm->compositor;
+	struct drm_backend *b = device->backend;
+	struct drm_colorop_3x1d_lut *colorop_lut;
+	enum drm_colorop_3x1d_lut_origin origin;
+	char *err_msg;
+	struct weston_vec3f *cm_lut;
+
+	origin = (step == WESTON_COLOR_CURVE_STEP_PRE) ?
+		DRM_COLOROP_3X1D_LUT_ORIGIN_PRE_CURVE :
+		DRM_COLOROP_3X1D_LUT_ORIGIN_POST_CURVE;
+
+	/* No need to create, 3x1D LUT colorop already exists. */
+	colorop_lut = drm_colorop_3x1d_lut_search(device, xform, origin,
+						  DRM_COLOROP_3X1D_LUT_REPRESENTATION_U32,
+						  lut_len);
+	if (colorop_lut)
+		return colorop_lut;
+
+	cm_lut = weston_color_curve_to_3x1D_LUT(compositor, xform, step,
+						WESTON_COLOR_PRECISION_CARELESS,
+						lut_len, &err_msg);
+	if (!cm_lut) {
+		drm_debug(b, "[colorop] failed to create colorop 3x1D from curve: %s\n",
+			     err_msg);
+		free(err_msg);
+		return NULL;
+	}
+
+	colorop_lut =
+		drm_colorop_3x1d_lut_create(device, xform, origin,
+					    DRM_COLOROP_3X1D_LUT_REPRESENTATION_U32,
+					    cm_lut, lut_len);
+	free(cm_lut);
+	if (!colorop_lut) {
+		drm_debug(b, "[colorop] failed to create colorop 3x1D from curve\n");
+		return NULL;
+	}
+
+	return colorop_lut;
+}
+
+static void
+drm_colorop_matrix_destroy(struct drm_colorop_matrix *mat)
+{
+	wl_list_remove(&mat->destroy_listener.link);
+	wl_list_remove(&mat->link);
+	drmModeDestroyPropertyBlob(mat->device->drm.fd, mat->blob_id);
+	free(mat);
+}
+
+static void
+drm_colorop_matrix_destroy_handler(struct wl_listener *l, void *data)
+{
+	struct drm_colorop_matrix *mat =
+		wl_container_of(l, mat, destroy_listener);
+
+	drm_colorop_matrix_destroy(mat);
+}
+
+static struct drm_colorop_matrix *
+drm_colorop_matrix_search(struct drm_device *device,
+			  struct weston_color_transform *xform)
+{
+	struct drm_colorop_matrix *mat;
+
+	wl_list_for_each(mat, &device->drm_colorop_matrix_list, link)
+		if (mat->xform == xform)
+			return mat;
+
+	return NULL;
+}
+
+/**
+ * Float to S31.32 sign-magnitude representation.
+ */
+static uint64_t
+float_to_s31_32_sign_magnitude(float val)
+{
+	uint64_t ret;
+
+	if (val < 0) {
+		ret = (uint64_t) (-val * (1ULL << 32));
+		ret |= 1ULL << 63;
+	} else {
+		ret = (uint64_t) (val * (1ULL << 32));
+	}
+
+	return ret;
+}
+
+static struct drm_colorop_matrix *
+drm_colorop_matrix_create(struct drm_device *device,
+			  struct weston_color_transform *xform,
+			  struct drm_color_ctm_3x4 *matrix)
+{
+	struct drm_backend *b = device->backend;
+	struct drm_colorop_matrix *colorop_mat;
+	uint32_t blob_id;
+	int ret;
+
+	ret = drmModeCreatePropertyBlob(device->drm.fd, matrix,
+					sizeof(*matrix), &blob_id);
+	if (ret < 0) {
+		drm_debug(b, "[colorop] failed to create blob for matrix\n");
+		return NULL;
+	}
+
+	colorop_mat = xzalloc(sizeof(*colorop_mat));
+
+	colorop_mat->blob_id = blob_id;
+	colorop_mat->device = device;
+	colorop_mat->xform = xform;
+	wl_list_insert(&device->drm_colorop_matrix_list, &colorop_mat->link);
+	colorop_mat->destroy_listener.notify = drm_colorop_matrix_destroy_handler;
+	wl_signal_add(&xform->destroy_signal, &colorop_mat->destroy_listener);
+
+	return colorop_mat;
+}
+
+static struct drm_colorop_matrix *
+drm_colorop_matrix_from_mapping(struct drm_device *device,
+				struct weston_color_transform *xform,
+				struct weston_color_mapping *mapping)
+{
+	struct drm_backend *b = device->backend;
+	struct drm_colorop_matrix *colorop_mat;
+	struct drm_color_ctm_3x4 *mat_3x4;
+	unsigned int row, col;
+	float val;
+
+	/* No need to create, colorop matrix already exists. */
+	colorop_mat = drm_colorop_matrix_search(device, xform);
+	if (colorop_mat)
+		return colorop_mat;
+
+	mat_3x4 = xzalloc(sizeof(*mat_3x4));
+
+	/**
+	 * mapping->u.mat.matrix is in column-major order. We transpose it and
+	 * also add a new column with the offset. Also, kernel requires the
+	 * values in S31.32 sign-magnitude representation.
+	 *
+	 * TODO: maybe simplify this with linalg.h somehow?
+	 */
+	for (row = 0; row < 3; row++) {
+		for (col = 0; col < 3; col++) {
+			val = mapping->u.mat.matrix.colmaj[col * 3 + row];
+			mat_3x4->matrix[row * 4 + col] = float_to_s31_32_sign_magnitude(val);
+		}
+		val = mapping->u.mat.offset.el[row];
+		mat_3x4->matrix[row * 4 + 3] = float_to_s31_32_sign_magnitude(val);
+	}
+
+	colorop_mat = drm_colorop_matrix_create(device, xform, mat_3x4);
+	free(mat_3x4);
+	if (!colorop_mat) {
+		drm_debug(b, "[colorop] failed to create colorop matrix from mapping\n");
+		return NULL;
+	}
+
+	return colorop_mat;
+}
+
+/**
+ * Given a TF, returns a corresponding enum wdrm_colorop_curve_1d.
+ *
+ * @param tf_info The transfer function.
+ * @param tf_direction Determines if this tries to find a colorop curve type
+ * that corresponds to the mathematical forward or the inverse of the tf.
+ * @return The corresponding colorop curve type, or WDRM_COLOROP_CURVE_1D__COUNT
+ * if there's none.
+ */
+enum wdrm_colorop_curve_1d
+weston_tf_to_colorop_curve(const struct weston_color_tf_info *tf_info,
+			   enum weston_tf_direction tf_direction)
+{
+	enum weston_transfer_function tf = tf_info->tf;
+
+	/* TODO: move this to 'color-properties.c'? */
+
+	switch (tf) {
+	case WESTON_TF_GAMMA22:
+		return (tf_direction == WESTON_INVERSE_TF) ?
+			WDRM_COLOROP_CURVE_1D_GAMMA_22_INV :
+			WDRM_COLOROP_CURVE_1D_GAMMA_22;
+	case WESTON_TF_SRGB:
+		/* sRGB piece-wise is the EOTF, and its inverse is the OETF. */
+		return (tf_direction == WESTON_INVERSE_TF) ?
+			WDRM_COLOROP_CURVE_1D_SRGB_INV_EOTF :
+			WDRM_COLOROP_CURVE_1D_SRGB_EOTF;
+	default:
+		return WDRM_COLOROP_CURVE_1D__COUNT;
+	}
+}
 
 static void
 drm_colorop_destroy(struct drm_colorop *colorop)
@@ -241,6 +479,23 @@ drm_colorop_create(struct drm_color_pipeline *pipeline, uint32_t colorop_id,
 	return colorop;
 }
 
+static struct drm_colorop *
+drm_colorop_iterate(struct drm_color_pipeline *pipeline, struct drm_colorop *iter)
+{
+	struct wl_list *list = &pipeline->colorop_list;
+	struct wl_list *node;
+
+	if (iter)
+		node = iter->link.next;
+	else
+		node = list->next;
+
+	if (node == list)
+		return NULL;
+
+	return container_of(node, struct drm_colorop, link);
+}
+
 static char *
 drm_color_pipeline_to_str(struct drm_color_pipeline *pipeline)
 {
@@ -279,6 +534,379 @@ drm_color_pipeline_to_str(struct drm_color_pipeline *pipeline)
 
 	fclose(fp);
 	return str;
+}
+
+static bool
+is_colorop_compatible_with_curve(struct weston_compositor *compositor,
+				 struct drm_colorop *colorop,
+				 struct weston_color_curve *curve)
+{
+	struct weston_color_curve_parametric param;
+	struct drm_property_info *prop_info;
+	enum wdrm_colorop_curve_1d curve_type;
+	bool ret;
+
+	if (colorop->type == WDRM_COLOROP_TYPE_1D_CURVE) {
+		if (curve->type != WESTON_COLOR_CURVE_TYPE_ENUM)
+			return false;
+
+		curve_type = weston_tf_to_colorop_curve(curve->u.enumerated.tf.info,
+							curve->u.enumerated.tf_direction);
+		if (curve_type == WDRM_COLOROP_CURVE_1D__COUNT)
+			return false;
+
+		prop_info = &colorop->props[WDRM_COLOROP_CURVE_1D];
+		if (!prop_info->enum_values[curve_type].valid)
+			return false;
+
+		return true;
+	} else if (colorop->type == WDRM_COLOROP_TYPE_1D_LUT) {
+		switch (curve->type) {
+		case WESTON_COLOR_CURVE_TYPE_LUT_3x1D:
+			return true;
+		case WESTON_COLOR_CURVE_TYPE_PARAMETRIC:
+			/* Parametric can be lowered to LUT. */
+			return true;
+		case WESTON_COLOR_CURVE_TYPE_ENUM:
+			switch (curve->u.enumerated.tf.info->tf) {
+			case WESTON_TF_ST2084_PQ:
+				/* This TF is implemented, so we can lower curve to LUT. */
+				return true;
+			default:
+				/* If we can lower the TF to parametric, we can use it
+				 * to create a LUT. */
+				ret = weston_color_curve_enum_get_parametric(compositor,
+									     &curve->u.enumerated,
+									     &param);
+				return ret;
+			}
+		case WESTON_COLOR_CURVE_TYPE_IDENTITY:
+			/* Dead code, function never called for IDENTITY. */
+			weston_assert_not_reached(compositor,
+						  "no need to get colorop for identity curve");
+		}
+
+		return false;
+	}
+
+	return false;
+}
+
+static struct drm_colorop *
+search_colorop_compatible_curve(struct drm_color_pipeline *pipeline,
+				struct drm_colorop *previous_colorop,
+				struct weston_color_curve *curve,
+				enum allow_lower_curve_policy policy)
+{
+	struct drm_backend *b = pipeline->plane->device->backend;
+	struct drm_colorop *colorop = previous_colorop;
+
+	/**
+	 * Identity curve should not need a colorop, so calling this func for
+	 * IDENTITY is not allowed.
+	 */
+	weston_assert_u32_ne(b->compositor,
+			     curve->type, WESTON_COLOR_CURVE_TYPE_IDENTITY);
+
+	while ((colorop = drm_colorop_iterate(pipeline, colorop))) {
+		switch (curve->type) {
+		case WESTON_COLOR_CURVE_TYPE_ENUM:
+			if (colorop->type == WDRM_COLOROP_TYPE_1D_CURVE &&
+			    is_colorop_compatible_with_curve(b->compositor, colorop, curve))
+				return colorop;
+			else if (colorop->type == WDRM_COLOROP_TYPE_1D_LUT &&
+				 policy == YES_ALLOW_LOWER_CURVE &&
+				 is_colorop_compatible_with_curve(b->compositor, colorop, curve))
+				return colorop;
+			break;
+		case WESTON_COLOR_CURVE_TYPE_PARAMETRIC:
+		case WESTON_COLOR_CURVE_TYPE_LUT_3x1D:
+			if (colorop->type == WDRM_COLOROP_TYPE_1D_LUT)
+				return colorop;
+			break;
+		case WESTON_COLOR_CURVE_TYPE_IDENTITY:
+			/* Dead code. */
+			weston_assert_not_reached(b->compositor,
+						  "no need to get colorop for identity curve");
+		}
+
+		if (!colorop->can_bypass)
+			break;
+	}
+
+	return NULL;
+}
+
+static struct drm_colorop *
+search_colorop_type(struct drm_color_pipeline *pipeline,
+		    struct drm_colorop *previous_colorop,
+		    enum wdrm_colorop_type type)
+{
+	struct drm_colorop *colorop = previous_colorop;
+
+	while ((colorop = drm_colorop_iterate(pipeline, colorop))) {
+		if (colorop->type == type)
+			return colorop;
+
+		if (!colorop->can_bypass)
+			break;
+	}
+
+	return NULL;
+}
+
+static struct drm_colorop_state *
+drm_colorop_state_create(struct drm_color_pipeline_state *pipeline_state,
+			 struct drm_colorop *colorop,
+			 struct drm_colorop_state_object object)
+{
+	struct drm_colorop_state *colorop_state;
+
+	colorop_state = xzalloc(sizeof(*colorop_state));
+
+	wl_list_insert(&pipeline_state->colorop_state_list, &colorop_state->link);
+
+	colorop_state->colorop = colorop;
+	colorop_state->object = object;
+
+	return colorop_state;
+}
+
+static void
+drm_colorop_state_destroy(struct drm_colorop_state *colorop_state)
+{
+	wl_list_remove(&colorop_state->link);
+	free(colorop_state);
+}
+
+static struct drm_color_pipeline_state *
+drm_color_pipeline_state_create(struct drm_color_pipeline *pipeline,
+				struct weston_color_transform *xform)
+{
+	struct drm_color_pipeline_state *state;
+
+	state = xzalloc(sizeof(*state));
+
+	state->pipeline = pipeline;
+	state->xform = xform;
+
+	wl_list_init(&state->colorop_state_list);
+
+	return state;
+}
+
+/**
+ * Destroys a color pipeline state.
+ *
+ * @param state The pipeline state to destroy.
+ */
+void
+drm_color_pipeline_state_destroy(struct drm_color_pipeline_state *state)
+{
+	struct drm_colorop_state *colorop_state, *tmp_colorop_state;
+
+	if (!state)
+		return;
+
+	wl_list_for_each_safe(colorop_state, tmp_colorop_state,
+			      &state->colorop_state_list, link)
+		drm_colorop_state_destroy(colorop_state);
+
+	free(state);
+}
+
+static struct drm_colorop_state *
+curve_create_colorop_state(struct drm_color_pipeline_state *pipeline_state,
+			   struct drm_colorop *previous_colorop,
+			   struct weston_color_transform *xform,
+			   enum weston_color_curve_step step,
+			   enum allow_lower_curve_policy policy)
+{
+	struct drm_color_pipeline *pipeline = pipeline_state->pipeline;
+	struct weston_compositor *compositor = pipeline->plane->base.compositor;
+	struct drm_device *device = pipeline->plane->device;
+	struct weston_color_curve *curve;
+	struct drm_colorop_state_object object;
+	struct drm_colorop *colorop;
+	uint32_t lut_len;
+
+	curve = (step == WESTON_COLOR_CURVE_STEP_PRE) ? &xform->pre_curve :
+							&xform->post_curve;
+
+	colorop = search_colorop_compatible_curve(pipeline, previous_colorop,
+						  curve, policy);
+	if (!colorop)
+		return NULL;
+
+	switch (colorop->type) {
+	case WDRM_COLOROP_TYPE_1D_CURVE:
+		object.type = COLOROP_OBJECT_TYPE_CURVE;
+		object.curve = curve;
+		break;
+	case WDRM_COLOROP_TYPE_1D_LUT:
+		lut_len = colorop->size;
+		object.type = COLOROP_OBJECT_TYPE_3x1D_LUT;
+		object.lut_3x1d = drm_colorop_3x1d_lut_from_curve(device, xform,
+								  step, lut_len);
+		if (!object.lut_3x1d)
+			return NULL;
+		break;
+	default:
+		weston_assert_not_reached(compositor,
+					  "curve colorop should be 1D curve or 1D LUT");
+	}
+
+	return drm_colorop_state_create(pipeline_state, colorop, object);
+}
+
+static struct drm_colorop_state *
+mapping_create_colorop_state(struct drm_color_pipeline_state *pipeline_state,
+			     struct drm_colorop *previous_colorop,
+			     struct weston_color_transform *xform,
+			     struct weston_color_mapping *mapping)
+{
+	struct drm_color_pipeline *pipeline = pipeline_state->pipeline;
+	struct weston_compositor *compositor = pipeline->plane->base.compositor;
+	struct drm_device *device = pipeline->plane->device;
+	struct drm_colorop_state_object object;
+	struct drm_colorop *colorop;
+
+	/* For now Weston has only matrices color mapping. */
+	weston_assert_u32_eq(compositor,
+			     mapping->type, WESTON_COLOR_MAPPING_TYPE_MATRIX);
+
+	colorop = search_colorop_type(pipeline, previous_colorop,
+				      WDRM_COLOROP_TYPE_CTM_3X4);
+	if (!colorop)
+		return NULL;
+
+	object.type = COLOROP_OBJECT_TYPE_MATRIX;
+	object.mat = drm_colorop_matrix_from_mapping(device, xform,
+						     &xform->mapping);
+	if (!object.mat)
+		return NULL;
+
+	return drm_colorop_state_create(pipeline_state, colorop, object);
+}
+
+static struct drm_color_pipeline_state *
+drm_color_pipeline_state_from_xform_steps(struct drm_color_pipeline *pipeline,
+					  struct weston_color_transform *xform,
+					  enum allow_lower_curve_policy policy,
+					  const char *indent)
+{
+	struct drm_backend *b = pipeline->plane->device->backend;
+	struct drm_color_pipeline_state *pipeline_state;
+	struct drm_colorop_state *colorop_state;
+	struct drm_colorop *previous_colorop;
+	uint32_t type;
+
+	pipeline_state = drm_color_pipeline_state_create(pipeline, xform);
+
+	/* First previous_colorop: none. */
+	previous_colorop = NULL;
+
+	/* Find colorop for pre-curve. */
+	type = xform->pre_curve.type;
+	if (type != WESTON_COLOR_CURVE_TYPE_IDENTITY) {
+		colorop_state = curve_create_colorop_state(pipeline_state,
+							   previous_colorop, xform,
+							   WESTON_COLOR_CURVE_STEP_PRE,
+							   policy);
+		if (!colorop_state)
+			goto err;
+
+		previous_colorop = colorop_state->colorop;
+	}
+
+	/* Find colorop for color mapping. */
+	type = xform->mapping.type;
+	if (type != WESTON_COLOR_MAPPING_TYPE_IDENTITY) {
+		colorop_state = mapping_create_colorop_state(pipeline_state,
+							     previous_colorop,
+							     xform, &xform->mapping);
+		if (!colorop_state)
+			goto err;
+
+		previous_colorop = colorop_state->colorop;
+	}
+
+	/* Find colorop for post-curve. */
+	type = xform->post_curve.type;
+	if (type != WESTON_COLOR_CURVE_TYPE_IDENTITY) {
+		colorop_state = curve_create_colorop_state(pipeline_state,
+							   previous_colorop, xform,
+							   WESTON_COLOR_CURVE_STEP_POST,
+							   policy);
+		if (!colorop_state)
+			goto err;
+
+		previous_colorop = colorop_state->colorop;
+	}
+
+	drm_debug(b, "%s[colorop] color pipeline id %u IS compatible with xform t%u;\n" \
+		     "%s          policy: %s\n",
+		     indent, pipeline->id, xform->id, indent,
+		     allow_lower_curve_policy_str(policy));
+	return pipeline_state;
+
+err:
+	drm_color_pipeline_state_destroy(pipeline_state);
+	drm_debug(b, "%s[colorop] color pipeline id %u NOT compatible with xform t%u;\n" \
+		     "%s          policy: %s\n",
+		     indent, pipeline->id, xform->id, indent,
+		     allow_lower_curve_policy_str(policy));
+	return NULL;
+}
+
+/**
+ * Given a color transformation, returns a color pipeline state that can
+ * be used to offload such xform to KMS.
+ *
+ * @param plane The DRM plane that we plan to use to offload the view.
+ * @param xform The xform to offload.
+ * @param indent To print debug error messages with proper indentation.
+ * @return The color pipeline state, or NULL if no color pipelines are
+ * compatible with the xform.
+ */
+struct drm_color_pipeline_state *
+drm_color_pipeline_state_from_xform(struct drm_plane *plane,
+				    struct weston_color_transform *xform,
+				    const char *indent)
+{
+	struct drm_backend *b = plane->device->backend;
+	struct drm_color_pipeline_state *pipeline_state;
+	unsigned int i, mode_index;
+	enum allow_lower_curve_policy policy;
+	enum allow_lower_curve_policy policy_modes[2] = {
+		NOT_ALLOW_LOWER_CURVE, YES_ALLOW_LOWER_CURVE
+	};
+
+	drm_debug(b, "%s[colorop] searching color pipeline compatible with xform t%u\n",
+		     indent, xform->id);
+
+	/**
+	 * Try to find a compatible pipeline.
+	 *
+	 * First, we try to find a compatible pipeline but not allowing Weston
+	 * enumerated color curves to be lowered to parametric. If we can't find
+	 * something, we start allowing that.
+	 */
+	if (xform->steps_valid) {
+		/* TODO: any better way to loop the enum? */
+		for (mode_index = 0; mode_index < ARRAY_LENGTH(policy_modes); mode_index++) {
+			policy = policy_modes[mode_index];
+			for (i = 0; i < plane->num_color_pipelines; i++) {
+				pipeline_state =
+					drm_color_pipeline_state_from_xform_steps(&plane->pipelines[i],
+										  xform, policy, indent);
+				if (pipeline_state)
+					return pipeline_state;
+			}
+		}
+	}
+
+	return NULL;
 }
 
 /**

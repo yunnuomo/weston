@@ -226,6 +226,8 @@ struct drm_device {
 
 	/* struct drm_colorop_3x1d_lut::link  */
 	struct wl_list drm_colorop_3x1d_lut_list;
+	/* struct drm_colorop_matrix::link */
+	struct wl_list drm_colorop_matrix_list;
 };
 
 struct drm_backend {
@@ -386,6 +388,18 @@ struct drm_colorop_3x1d_lut {
 	uint32_t blob_id;
 };
 
+struct drm_colorop_matrix {
+	/* drm_device::drm_colorop_matrix_list */
+	struct wl_list link;
+	struct drm_device *device;
+
+	/* Lifetime matches the xform. */
+	struct weston_color_transform *xform;
+	struct wl_listener destroy_listener;
+
+	uint32_t blob_id;
+};
+
 struct drm_colorop {
 	struct drm_color_pipeline *pipeline;
 	struct wl_list link; /* drm_pipeline::colorop_list */
@@ -404,10 +418,42 @@ struct drm_colorop {
 	struct drm_property_info props[WDRM_COLOROP__COUNT];
 };
 
+enum colorop_object_type {
+	COLOROP_OBJECT_TYPE_CURVE = 0,
+	COLOROP_OBJECT_TYPE_MATRIX,
+	COLOROP_OBJECT_TYPE_3x1D_LUT,
+};
+
+struct drm_colorop_state_object {
+	/* Defines which of the below is valid. The others are NULL. */
+	enum colorop_object_type type;
+
+	/* Object that we are going to offload through the colorop. */
+	struct weston_color_curve *curve;
+	struct drm_colorop_matrix *mat;
+	struct drm_colorop_3x1d_lut *lut_3x1d;
+};
+
+struct drm_colorop_state {
+	struct drm_colorop *colorop;
+	/* struct drm_color_pipeline_state::colorop_state_list */
+	struct wl_list link;
+
+	/* Object that should be programmed through the colorop. */
+	struct drm_colorop_state_object object;
+};
+
 struct drm_color_pipeline {
 	struct drm_plane *plane;
 	struct wl_list colorop_list; /* drm_colorop::link */
 	uint32_t id;
+};
+
+struct drm_color_pipeline_state {
+	struct drm_color_pipeline *pipeline;
+	struct weston_color_transform *xform;
+	/* struct drm_colorop_state::link */
+	struct wl_list colorop_state_list;
 };
 
 /**
@@ -429,6 +475,9 @@ struct drm_plane_state {
 	} fb_ref;
 
 	struct weston_view *ev; /**< maintained for drm_assign_planes only */
+
+	/* only when a color transformation is being offloaded */
+	struct drm_color_pipeline_state *pipeline_state;
 
 	int32_t src_x, src_y;
 	uint32_t src_w, src_h;
@@ -752,6 +801,18 @@ drm_output_get_plane_type_name(struct drm_plane *p)
 		break;
 	}
 }
+
+enum wdrm_colorop_curve_1d
+weston_tf_to_colorop_curve(const struct weston_color_tf_info *tf_info,
+			   enum weston_tf_direction tf_direction);
+
+void
+drm_color_pipeline_state_destroy(struct drm_color_pipeline_state *state);
+
+struct drm_color_pipeline_state *
+drm_color_pipeline_state_from_xform(struct drm_plane *plane,
+				    struct weston_color_transform *xform,
+				    const char *indent);
 
 struct drm_colorop_3x1d_lut *
 drm_colorop_3x1d_lut_create(struct drm_device *device,
