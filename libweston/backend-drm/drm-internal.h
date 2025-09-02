@@ -358,6 +358,11 @@ struct drm_output_state {
 	bool tear;
 };
 
+enum drm_colorop_3x1d_lut_representation {
+	DRM_COLOROP_3X1D_LUT_REPRESENTATION_U16 = 0,
+	DRM_COLOROP_3X1D_LUT_REPRESENTATION_U32,
+};
+
 enum drm_colorop_3x1d_lut_origin {
 	DRM_COLOROP_3X1D_LUT_ORIGIN_PRE_CURVE = 0,
 	DRM_COLOROP_3X1D_LUT_ORIGIN_POST_CURVE,
@@ -374,6 +379,7 @@ struct drm_colorop_3x1d_lut {
 	struct wl_listener destroy_listener;
 
 	enum drm_colorop_3x1d_lut_origin origin;
+	enum drm_colorop_3x1d_lut_representation representation;
 
 	uint32_t lut_len;
 
@@ -751,12 +757,14 @@ struct drm_colorop_3x1d_lut *
 drm_colorop_3x1d_lut_create(struct drm_device *device,
 			    struct weston_color_transform *xform,
 			    enum drm_colorop_3x1d_lut_origin origin,
-			    uint32_t lut_len, uint32_t blob_id);
+			    enum drm_colorop_3x1d_lut_representation representation,
+			    const struct weston_vec3f *cm_lut, uint32_t lut_len);
 
 struct drm_colorop_3x1d_lut *
 drm_colorop_3x1d_lut_search(struct drm_device *device,
 			    struct weston_color_transform *xform,
 			    enum drm_colorop_3x1d_lut_origin origin,
+			    enum drm_colorop_3x1d_lut_representation representation,
 			    uint32_t lut_len);
 
 struct drm_crtc *

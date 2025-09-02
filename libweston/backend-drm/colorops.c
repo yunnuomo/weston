@@ -57,19 +57,21 @@ drm_colorop_3x1d_lut_destroy_handler(struct wl_listener *l, void *data)
  * \param device The DRM device in which we want to look for the colorop.
  * \param xform The xform from which the LUT comes from.
  * \param origin What color object originated the 3x1D LUT.
+ * \param representation The DRM 3x1D LUT representation (U32 or U16).
  * \param lut_len How many taps each of the 1D LUT has.
  */
 struct drm_colorop_3x1d_lut *
 drm_colorop_3x1d_lut_search(struct drm_device *device,
 			    struct weston_color_transform *xform,
 			    enum drm_colorop_3x1d_lut_origin origin,
+			    enum drm_colorop_3x1d_lut_representation representation,
 			    uint32_t lut_len)
 {
 	struct drm_colorop_3x1d_lut *lut;
 
 	wl_list_for_each(lut, &device->drm_colorop_3x1d_lut_list, link)
 		if (lut->xform == xform && lut->origin == origin &&
-		    lut->lut_len == lut_len)
+		    lut->lut_len == lut_len && lut->representation == representation)
 			return lut;
 
 	return NULL;
@@ -86,23 +88,71 @@ drm_colorop_3x1d_lut_search(struct drm_device *device,
  * \param xform The xform from which the LUT comes from. The colorop matches its
  * lifetime.
  * \param origin What color object originated the 3x1D LUT.
+ * \param representation The DRM 3x1D LUT representation (U32 or U16).
+ * \param cm_lut The 3x1D LUT from which the colorop will be created.
  * \param lut_len The number of taps for each of the 1D LUT.
- * \param blob_id The KMS blob id (associated to the DRM device).
  * \return The 3x1D LUT colorop.
  */
 struct drm_colorop_3x1d_lut *
 drm_colorop_3x1d_lut_create(struct drm_device *device,
 			    struct weston_color_transform *xform,
 			    enum drm_colorop_3x1d_lut_origin origin,
-			    uint32_t lut_len, uint32_t blob_id)
+			    enum drm_colorop_3x1d_lut_representation representation,
+			    const struct weston_vec3f *cm_lut, uint32_t lut_len)
 {
+	struct drm_backend *b = device->backend;
+	struct weston_compositor *compositor = b->compositor;
 	struct drm_colorop_3x1d_lut *lut;
+	uint32_t blob_id;
+	unsigned int i;
+	int ret;
+
+	if (representation == DRM_COLOROP_3X1D_LUT_REPRESENTATION_U16) {
+		struct drm_color_lut *drm_lut =
+			xzalloc(lut_len * sizeof(*drm_lut));
+
+		for (i = 0; i < lut_len; i++) {
+			drm_lut[i].red   = cm_lut[i].r * UINT16_MAX;
+			drm_lut[i].green = cm_lut[i].g * UINT16_MAX;
+			drm_lut[i].blue  = cm_lut[i].b * UINT16_MAX;
+		}
+		ret = drmModeCreatePropertyBlob(device->drm.fd, drm_lut, lut_len * sizeof(*drm_lut),
+						&blob_id);
+		free(drm_lut);
+	} else if (representation == DRM_COLOROP_3X1D_LUT_REPRESENTATION_U32) {
+#ifndef DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE
+		return NULL;
+#else /* DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE */
+		struct drm_color_lut32 *drm_lut =
+			xzalloc(lut_len * sizeof(*drm_lut));
+
+		for (i = 0; i < lut_len; i++) {
+			/* UINT32_MAX exceeds the 24-bit integer precision of
+			 * floats and could be rounded incorrectly if multiplied
+			 * in float. */
+			drm_lut[i].red   = (double) cm_lut[i].r * UINT32_MAX;
+			drm_lut[i].green = (double) cm_lut[i].g * UINT32_MAX;
+			drm_lut[i].blue  = (double) cm_lut[i].b * UINT32_MAX;
+		}
+		ret = drmModeCreatePropertyBlob(device->drm.fd, drm_lut, lut_len * sizeof(*drm_lut),
+						&blob_id);
+		free(drm_lut);
+#endif /* DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE */
+	} else {
+		weston_assert_not_reached(compositor, "unknown LUT representation");
+	}
+
+	if (ret < 0) {
+		drm_debug(b, "[colorop] failed to create blob for colorop 3x1D LUT\n");
+		return NULL;
+	}
 
 	lut = xzalloc(sizeof(*lut));
 
 	lut->device = device;
 	lut->xform = xform;
 	lut->origin = origin;
+	lut->representation = representation;
 	lut->lut_len = lut_len;
 	lut->blob_id = blob_id;
 
