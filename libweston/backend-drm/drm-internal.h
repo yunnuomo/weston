@@ -226,6 +226,8 @@ struct drm_device {
 
 	/* struct drm_colorop_3x1d_lut::link  */
 	struct wl_list drm_colorop_3x1d_lut_list;
+	/* struct drm_colorop_3d_lut::link */
+	struct wl_list drm_colorop_3d_lut_list;
 	/* struct drm_colorop_matrix::link */
 	struct wl_list drm_colorop_matrix_list;
 };
@@ -388,6 +390,20 @@ struct drm_colorop_3x1d_lut {
 	uint32_t blob_id;
 };
 
+struct drm_colorop_3d_lut {
+	/* drm_device::drm_colorop_3d_lut_list */
+	struct wl_list link;
+	struct drm_device *device;
+
+	/* Lifetime matches the xform. */
+	struct weston_color_transform *xform;
+	struct wl_listener destroy_listener;
+
+	uint32_t lut_len;
+
+	uint32_t blob_id;
+};
+
 struct drm_colorop_matrix {
 	/* drm_device::drm_colorop_matrix_list */
 	struct wl_list link;
@@ -422,6 +438,7 @@ enum colorop_object_type {
 	COLOROP_OBJECT_TYPE_CURVE = 0,
 	COLOROP_OBJECT_TYPE_MATRIX,
 	COLOROP_OBJECT_TYPE_3x1D_LUT,
+	COLOROP_OBJECT_TYPE_3D_LUT,
 };
 
 struct drm_colorop_state_object {
@@ -432,6 +449,7 @@ struct drm_colorop_state_object {
 	struct weston_color_curve *curve;
 	struct drm_colorop_matrix *mat;
 	struct drm_colorop_3x1d_lut *lut_3x1d;
+	struct drm_colorop_3d_lut *lut_3d;
 };
 
 struct drm_colorop_state {

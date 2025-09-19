@@ -25,6 +25,8 @@
 
 #include "config.h"
 
+#include <libweston/linalg-types.h>
+
 #include "color-properties.h"
 #include "drm-internal.h"
 #include "shared/string-helpers.h"
@@ -261,6 +263,170 @@ drm_colorop_3x1d_lut_from_curve(struct drm_device *device,
 	}
 
 	return colorop_lut;
+}
+
+static void
+drm_colorop_3d_lut_destroy(struct drm_colorop_3d_lut *lut)
+{
+	wl_list_remove(&lut->destroy_listener.link);
+	wl_list_remove(&lut->link);
+	drmModeDestroyPropertyBlob(lut->device->drm.fd, lut->blob_id);
+	free(lut);
+}
+
+static void
+drm_colorop_3d_lut_destroy_handler(struct wl_listener *l, void *data)
+{
+	struct drm_colorop_3d_lut *lut;
+
+	lut = wl_container_of(l, lut, destroy_listener);
+	assert(lut->xform == data);
+
+	drm_colorop_3d_lut_destroy(lut);
+}
+
+static struct drm_colorop_3d_lut *
+drm_colorop_3d_lut_create(struct drm_device *device,
+			  struct weston_color_transform *xform,
+			  struct weston_vec3f *cm_lut, uint32_t lut_len)
+{
+	struct drm_backend *b = device->backend;
+	struct drm_colorop_3d_lut *lut;
+	struct drm_color_lut32 *drm_lut;
+	uint32_t blob_id;
+	unsigned int index_r, index_g, index_b, index, index_cm;
+	int ret;
+
+	drm_lut = xzalloc(lut_len * lut_len * lut_len * sizeof(*drm_lut));
+
+	/**
+	 * Kernel uAPI doc states that the KMS 3D LUT indexes are traversed in
+	 * RGB order (B index growing first, then G and lastly R). But our 3D
+	 * LUT created in build_3d_lut() is traversed in BGR order (R growing
+	 * first, and so on). So that requires this index mapping from us here.
+	 */
+	for (index_b = 0; index_b < lut_len; index_b++) {
+		for (index_g = 0; index_g < lut_len; index_g++) {
+			for (index_r = 0; index_r < lut_len; index_r++) {
+				index_cm = index_r + lut_len * (index_g + lut_len * index_b);
+				index    = index_b + lut_len * (index_g + lut_len * index_r);
+				/* UINT32_MAX exceeds the 24-bit integer precision of
+				 * floats and could be rounded incorrectly if multiplied
+				 * in float. */
+				drm_lut[index].red   = (double) cm_lut[index_cm].r * UINT32_MAX;
+				drm_lut[index].green = (double) cm_lut[index_cm].g * UINT32_MAX;
+				drm_lut[index].blue  = (double) cm_lut[index_cm].b * UINT32_MAX;
+			}
+		}
+	}
+
+	ret = drmModeCreatePropertyBlob(device->drm.fd, drm_lut,
+					lut_len * lut_len * lut_len * sizeof(*drm_lut),
+					&blob_id);
+	free(drm_lut);
+
+	if (ret < 0) {
+		drm_debug(b, "[colorop] failed to create blob for colorop 3D LUT\n");
+		return NULL;
+	}
+
+	lut = xzalloc(sizeof(*lut));
+
+	lut->device = device;
+	lut->xform = xform;
+	lut->lut_len = lut_len;
+	lut->blob_id = blob_id;
+
+	wl_list_insert(&device->drm_colorop_3d_lut_list, &lut->link);
+
+	lut->destroy_listener.notify = drm_colorop_3d_lut_destroy_handler;
+	wl_signal_add(&xform->destroy_signal, &lut->destroy_listener);
+
+	return lut;
+}
+
+static struct drm_colorop_3d_lut *
+drm_colorop_3d_lut_search(struct drm_device *device,
+			  struct weston_color_transform *xform, uint32_t lut_len)
+{
+	struct drm_colorop_3d_lut *lut;
+
+	wl_list_for_each(lut, &device->drm_colorop_3d_lut_list, link)
+		if (lut->xform == xform && lut->lut_len == lut_len)
+			return lut;
+
+	return NULL;
+}
+
+static bool
+drm_colorop_3x1d_lut_and_3d_lut_from_xform(struct drm_device *device,
+					   struct weston_color_transform *xform,
+					   uint32_t len_3x1d_lut, uint32_t len_3d_lut,
+					   struct drm_colorop_3x1d_lut **colorop_3x1d_lut_out,
+					   struct drm_colorop_3d_lut **colorop_3d_lut_out)
+{
+	struct weston_vec3f *cm_lut_3x1d = NULL;
+	struct weston_vec3f *cm_lut_3d = NULL;
+	struct drm_colorop_3x1d_lut *colorop_3x1d_lut = NULL;
+	struct drm_colorop_3d_lut *colorop_3d_lut = NULL;
+	bool lut_3x1d_cached = false;
+	bool lut_3d_cached = false;
+	bool ret = true;
+
+	colorop_3x1d_lut = drm_colorop_3x1d_lut_search(device, xform,
+						       DRM_COLOROP_3X1D_LUT_ORIGIN_XFORM,
+						       DRM_COLOROP_3X1D_LUT_REPRESENTATION_U32,
+						       len_3x1d_lut);
+	lut_3x1d_cached = !!colorop_3x1d_lut;
+
+	colorop_3d_lut = drm_colorop_3d_lut_search(device, xform, len_3d_lut);
+	lut_3d_cached = !!colorop_3d_lut;
+
+	/* Both color shaper and 3D LUT already cached. */
+	if (lut_3x1d_cached && lut_3d_cached)
+		goto out;
+
+	/* Get shaper + 3D LUT from xform. */
+	cm_lut_3x1d = xzalloc(len_3x1d_lut * sizeof(*cm_lut_3x1d));
+	cm_lut_3d = xzalloc(len_3d_lut * len_3d_lut * len_3d_lut * sizeof(*cm_lut_3d));
+	if (!xform->to_shaper_plus_3dlut(xform, len_3x1d_lut, cm_lut_3x1d, len_3d_lut, cm_lut_3d)) {
+		ret = false;
+		goto out;
+	}
+
+	if (!lut_3x1d_cached) {
+		colorop_3x1d_lut =
+			drm_colorop_3x1d_lut_create(device, xform,
+						    DRM_COLOROP_3X1D_LUT_ORIGIN_XFORM,
+						    DRM_COLOROP_3X1D_LUT_REPRESENTATION_U32,
+						    cm_lut_3x1d, len_3x1d_lut);
+		if (!colorop_3x1d_lut) {
+			ret = false;
+			goto out;
+		}
+	}
+
+	if (!lut_3d_cached) {
+		colorop_3d_lut = drm_colorop_3d_lut_create(device, xform,
+							   cm_lut_3d, len_3d_lut);
+		if (!colorop_3d_lut) {
+			if (!lut_3x1d_cached)
+				drm_colorop_3x1d_lut_destroy(colorop_3x1d_lut);
+			ret = false;
+			goto out;
+		}
+	}
+
+out:
+	free(cm_lut_3x1d);
+	free(cm_lut_3d);
+
+	if (ret) {
+		*colorop_3x1d_lut_out = colorop_3x1d_lut;
+		*colorop_3d_lut_out = colorop_3d_lut;
+	}
+
+	return ret;
 }
 
 static void
@@ -859,6 +1025,60 @@ err:
 	return NULL;
 }
 
+static struct drm_color_pipeline_state *
+drm_color_pipeline_state_from_xform_decomposed(struct drm_color_pipeline *pipeline,
+					       struct weston_color_transform *xform,
+					       const char *indent)
+{
+	struct drm_device *device = pipeline->plane->device;
+	struct drm_backend *b = device->backend;
+	struct drm_color_pipeline_state *pipeline_state = NULL;
+	struct drm_colorop *colorop_3x1d_lut, *colorop_3d_lut;
+	struct drm_colorop_state_object object_3x1d_lut, object_3d_lut;
+	struct drm_colorop_3d_lut *lut_3d;
+	struct drm_colorop_3x1d_lut *lut_3x1d;
+
+	/* Find colorop for shaper (3x1D LUT). */
+	colorop_3x1d_lut = search_colorop_type(pipeline,
+					       NULL, /* previous colorop (none) */
+					       WDRM_COLOROP_TYPE_1D_LUT);
+	if (!colorop_3x1d_lut)
+		goto out;
+
+	/* Find colorop for 3D LUT. */
+	colorop_3d_lut = search_colorop_type(pipeline,
+					     colorop_3x1d_lut, /* previous colorop */
+					     WDRM_COLOROP_TYPE_3D_LUT);
+	if (!colorop_3d_lut)
+		goto out;
+
+	/* Create the 3x1D LUT and 3D LUT objects. */
+	if (!drm_colorop_3x1d_lut_and_3d_lut_from_xform(device, xform,
+							colorop_3x1d_lut->size,
+							colorop_3d_lut->size,
+							&lut_3x1d, &lut_3d))
+		goto out;
+
+	/* Create pipeline state and fill with the colorops. */
+	pipeline_state = drm_color_pipeline_state_create(pipeline, xform);
+
+	object_3x1d_lut.type = COLOROP_OBJECT_TYPE_3x1D_LUT;
+	object_3x1d_lut.lut_3x1d = lut_3x1d;
+	drm_colorop_state_create(pipeline_state, colorop_3x1d_lut, object_3x1d_lut);
+
+	object_3d_lut.type = COLOROP_OBJECT_TYPE_3D_LUT;
+	object_3d_lut.lut_3d = lut_3d;
+	drm_colorop_state_create(pipeline_state, colorop_3d_lut, object_3d_lut);
+
+out:
+	drm_debug(b, "%s[colorop] color pipeline id %u %s compatible with xform %p;\n" \
+		     "%s          xform decomposed into shaper + 3D LUT\n",
+		     indent, pipeline->id,
+		     pipeline_state ? "IS" : "NOT",
+		     xform, indent);
+	return pipeline_state;
+}
+
 /**
  * Given a color transformation, returns a color pipeline state that can
  * be used to offload such xform to KMS.
@@ -904,6 +1124,20 @@ drm_color_pipeline_state_from_xform(struct drm_plane *plane,
 					return pipeline_state;
 			}
 		}
+	}
+
+	/**
+	 * Either the pipelines are not compatible with our xform or we were
+	 * unable to optimize the xform to steps. Our last resource would be
+	 * crafting a shaper + 3D LUT from the xform. Let's check if any
+	 * pipelines would be able to handle that.
+	 */
+	for (i = 0; i < plane->num_color_pipelines; i++) {
+		pipeline_state =
+			drm_color_pipeline_state_from_xform_decomposed(&plane->pipelines[i],
+								       xform, indent);
+		if (pipeline_state)
+			return pipeline_state;
 	}
 
 	return NULL;
