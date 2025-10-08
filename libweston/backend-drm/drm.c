@@ -2712,6 +2712,10 @@ drm_output_enable(struct weston_output *base)
 	if (output->connector_colorspace == WDRM_COLORSPACE__COUNT)
 		return -1;
 
+	output->connector_color_format = wdrm_color_format_from_output(&output->base);
+	if (output->connector_color_format == WDRM_COLOR_FORMAT__COUNT)
+		return -1;
+
 	ret = drm_output_attach_crtc(output);
 	if (ret < 0)
 		return -1;
@@ -3075,6 +3079,13 @@ drm_head_log_info(struct drm_head *head, const char *msg)
 		if (str) {
 			weston_log_continue(STAMP_SPACE
 					    "Supported VRR modes: (none), %s\n",
+					    str);
+		}
+		free(str);
+		str = weston_color_format_mask_to_str(head->base.supported_color_format_mask);
+		if (str) {
+			weston_log_continue(STAMP_SPACE
+					    "Supported color formats: %s\n",
 					    str);
 		}
 		free(str);
