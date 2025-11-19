@@ -377,6 +377,8 @@ gl_renderer_color_transform_create_3dlut(struct gl_renderer *gr,
 					 struct weston_color_transform *xform)
 {
 	struct gl_renderer_color_transform *gl_xform = NULL;
+	struct weston_vec3f *shaper_tmp = NULL;
+	struct weston_vec3f *lut3d_tmp = NULL;
 	float *shaper = NULL;
 	float *lut3d = NULL;
 	uint32_t len_shaper;
@@ -390,44 +392,57 @@ gl_renderer_color_transform_create_3dlut(struct gl_renderer *gr,
 	len_shaper = 1024;
 	len_lut3d = 33;
 
-	shaper = zalloc(len_shaper * 3 * sizeof(*shaper));
-	if (!shaper)
-		goto err;
+	static_assert(sizeof(*shaper_tmp) == 3 * sizeof(*shaper),
+		      "weston_vec3f size should be 3 * sizeof(float)");
+	static_assert(sizeof(*lut3d_tmp) == 3 * sizeof(*lut3d),
+		      "weston_vec3f size should be 3 * sizeof(float)");
 
-	lut3d = zalloc(3 * len_lut3d * len_lut3d * len_lut3d * sizeof(*lut3d));
-	if (!lut3d)
-		goto err;
+	shaper_tmp = zalloc(len_shaper * sizeof(*shaper_tmp));
+	shaper = zalloc(3 * len_shaper * sizeof(*shaper));
+	if (!shaper_tmp || !shaper) {
+		ok = false;
+		goto out;
+	}
+
+	lut3d_tmp = zalloc(len_lut3d * len_lut3d * len_lut3d * sizeof(*lut3d_tmp));
+	if (!lut3d_tmp) {
+		ok = false;
+		goto out;
+	}
 
 	gl_xform = gl_renderer_color_transform_create(xform);
-	if (!gl_xform)
-		goto err;
+	if (!gl_xform) {
+		ok = false;
+		goto out;
+	}
 
-	ok = xform->to_shaper_plus_3dlut(xform, len_shaper, shaper,
-					 len_lut3d, lut3d);
+	ok = xform->to_shaper_plus_3dlut(xform, len_shaper, shaper_tmp,
+					 len_lut3d, lut3d_tmp);
 	if (!ok)
-		goto err;
+		goto out;
+
+	weston_v3f_array_to_planar(shaper, shaper_tmp, len_shaper);
+	lut3d = (float *) lut3d_tmp; /* no mem layout change */
 
 	ok = gl_color_curve_lut_3x1d_init(gr, &gl_xform->pre_curve,
 					  len_shaper, shaper);
 	if (!ok)
-		goto err;
+		goto out;
 
 	gl_color_mapping_lut_3d_init(gr, &gl_xform->mapping,
 				     len_lut3d, lut3d);
 
+out:
 	free(shaper);
-	free(lut3d);
+	free(shaper_tmp);
+	free(lut3d_tmp);
+
+	if (!ok && gl_xform) {
+		gl_renderer_color_transform_destroy(gl_xform);
+		gl_xform = NULL;
+	}
 
 	return gl_xform;
-
-err:
-	if (shaper)
-		free(shaper);
-	if (lut3d)
-		free(lut3d);
-	if (gl_xform)
-		gl_renderer_color_transform_destroy(gl_xform);
-	return NULL;
 }
 
 static const struct gl_renderer_color_transform *

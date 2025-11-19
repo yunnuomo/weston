@@ -1703,7 +1703,7 @@ cmlcms_color_transform_recipe_string(const struct cmlcms_color_transform_recipe 
 static bool
 build_3d_lut(struct weston_compositor *compositor, cmsHTRANSFORM cmap_3dlut,
 	     unsigned int len_shaper, const float *shaper,
-	     unsigned int len_lut3d, float *lut3d)
+	     unsigned int len_lut3d, struct weston_vec3f *lut3d)
 {
 	const float *const red_curve = &shaper[0];
 	const float *const green_curve = &shaper[len_shaper];
@@ -1782,7 +1782,7 @@ build_3d_lut(struct weston_compositor *compositor, cmsHTRANSFORM cmap_3dlut,
 			}
 
 			index_r = 0;
-			i = 3 * (index_r + len_lut3d * (index_g + len_lut3d * index_b));
+			i = index_r + len_lut3d * (index_g + len_lut3d * index_b);
 			cmsDoTransform(cmap_3dlut, rgb_in, &lut3d[i], len_lut3d);
 		}
 	}
@@ -1900,24 +1900,40 @@ out:
  */
 static bool
 xform_to_shaper_plus_3dlut(struct weston_color_transform *xform_base,
-			   uint32_t len_shaper, float *shaper,
-			   uint32_t len_lut3d, float *lut3d)
+			   uint32_t len_shaper, struct weston_vec3f *shaper,
+			   uint32_t len_lut3d, struct weston_vec3f *lut3d)
 {
 	struct cmlcms_color_transform *xform = to_cmlcms_xform(xform_base);
 	struct weston_compositor *compositor = xform_base->cm->compositor;
-	bool ret;
+	float *shaper_tmp;
+	bool ret = true;
+
+	static_assert(sizeof(*shaper) == 3 * sizeof(*shaper_tmp),
+		      "weston_vec3f size should be 3 * sizeof(float)");
+
+	shaper_tmp = zalloc(3 * len_shaper * sizeof(*shaper_tmp));
+	if (!shaper_tmp) {
+		ret = false;
+		goto out;
+	}
 
 	ret = build_shaper(xform->lcms_ctx, xform->cmap_3dlut,
-			   len_shaper, shaper);
+			   len_shaper, shaper_tmp);
 	if (!ret)
-		return false;
+		goto out;
 
 	ret = build_3d_lut(compositor, xform->cmap_3dlut,
-			   len_shaper, shaper, len_lut3d, lut3d);
+			   len_shaper, shaper_tmp, len_lut3d, lut3d);
 	if (!ret)
-		return false;
+		goto out;
 
-	return true;
+	/* It's easier and cheaper to use 3 concatenated 1D LUT's instead of
+	 * a weston_vec3f array internally, so we convert before returning. */
+	weston_v3f_array_from_planar(shaper, shaper_tmp, len_shaper);
+
+out:
+	free(shaper_tmp);
+	return ret;
 }
 
 static void
