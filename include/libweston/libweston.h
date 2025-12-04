@@ -80,6 +80,14 @@ struct weston_commit_timing_target {
 	struct timespec time;
 };
 
+struct weston_cached_string {
+       bool is_up_to_date;
+       char *cached_str;
+
+       /* assumes FP opened, use it to (re-)compose the string */
+       void (*regen)(FILE *fp, void *data);
+};
+
 struct weston_compositor;
 struct weston_surface;
 struct weston_buffer;
@@ -2042,6 +2050,7 @@ struct weston_surface {
 
 	/** commit_timing_v1 */
 	struct weston_commit_timer *commit_timer;
+	struct weston_cached_string scene_graph_record;
 };
 
 struct weston_subsurface {
@@ -2821,6 +2830,12 @@ weston_output_get_supported_color_formats(struct weston_output *output);
 
 void
 weston_output_set_ready(struct weston_output *output);
+
+const char *
+weston_cached_str_get(struct weston_cached_string *s, void *data);
+
+void
+weston_cached_str_invalidate(struct weston_cached_string *s);
 
 #ifdef  __cplusplus
 }
