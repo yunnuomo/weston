@@ -1099,6 +1099,7 @@ drm_repaint_flush_device(struct drm_device *device)
 	struct drm_pending_state *pending_state;
 	struct weston_output *base;
 	int ret;
+	bool failed_reuse = false;
 
 	pending_state = device->repaint_data;
 	if (!pending_state)
@@ -1120,7 +1121,22 @@ drm_repaint_flush_device(struct drm_device *device)
 		if (!base->will_repaint || !tmp || tmp->device != device)
 			continue;
 
-		if (ret == -EBUSY)
+		if (tmp->reused_state) {
+			failed_reuse = true;
+			tmp->force_rebuild_state = true;
+			device->reused_state_failures++;
+		}
+	}
+
+	if (failed_reuse)
+		drm_debug(b, "[repaint] failed with reused state, will rebuild and try again.\n");
+
+	wl_list_for_each(base, &b->compositor->output_list, link) {
+		struct drm_output *tmp = to_drm_output(base);
+		if (!base->will_repaint || !tmp || tmp->device != device)
+			continue;
+
+		if (ret == -EBUSY || failed_reuse)
 			weston_output_schedule_repaint_restart(base);
 		else
 			weston_output_schedule_repaint_reset(base);
