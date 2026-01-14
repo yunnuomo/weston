@@ -89,6 +89,13 @@ weston_v3f_from_v4f_xyz(struct weston_vec4f v)
 	return WESTON_VEC3F(v.x, v.y, v.z);
 }
 
+/** Element-wise add */
+static inline struct weston_vec3f
+weston_v3f_add_v3f(struct weston_vec3f a, struct weston_vec3f b)
+{
+	return WESTON_VEC3F(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
 /** 3-vector dot product */
 static inline float
 weston_v3f_dot_v3f(struct weston_vec3f a, struct weston_vec3f b)

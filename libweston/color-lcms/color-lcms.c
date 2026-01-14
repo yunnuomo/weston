@@ -345,6 +345,12 @@ transforms_scope_new_sub(struct weston_log_subscription *subs, void *data)
 			weston_log_subscription_printf(subs, "%s", str);
 			free(str);
 		}
+
+		str = cmlcms_color_transformer_string(4, &xform->transformer);
+		if (str) {
+			weston_log_subscription_printf(subs, "%s", str);
+			free(str);
+		}
 	}
 }
 
@@ -423,19 +429,13 @@ cmlcms_init(struct weston_color_manager *cm_base)
 
 	cmsSetLogErrorHandlerTHR(cm->lcms_ctx, lcms_error_logger);
 
-	if (!cmlcms_create_stock_profile(cm)) {
-		weston_log("color-lcms: error: cmlcms_create_stock_profile failed\n");
-		goto out_err;
-	}
+	cm->sRGB_profile = cmlcms_create_stock_profile(cm);
+
 	weston_log("LittleCMS %d initialized.\n", cmsGetEncodedCMMversion());
 
 	return true;
 
 out_err:
-	if (cm->lcms_ctx)
-		cmsDeleteContext(cm->lcms_ctx);
-	cm->lcms_ctx = NULL;
-
 	weston_log_scope_destroy(cm->transforms_scope);
 	cm->transforms_scope = NULL;
 	weston_log_scope_destroy(cm->optimizer_scope);
@@ -514,7 +514,6 @@ weston_color_manager_create(struct weston_compositor *compositor)
 	cm->base.get_surface_color_transform = cmlcms_get_surface_color_transform;
 	cm->base.create_output_color_outcome = cmlcms_create_output_color_outcome;
 
-	/* We support all color features. */
 	cm->base.supported_color_features = (1 << WESTON_COLOR_FEATURE_ICC) |
 					    (1 << WESTON_COLOR_FEATURE_PARAMETRIC) |
 					    (1 << WESTON_COLOR_FEATURE_SET_PRIMARIES) |
@@ -523,14 +522,12 @@ weston_color_manager_create(struct weston_compositor *compositor)
 					    (1 << WESTON_COLOR_FEATURE_SET_MASTERING_DISPLAY_PRIMARIES) |
 					    (1 << WESTON_COLOR_FEATURE_EXTENDED_TARGET_VOLUME);
 
-	/* We support all rendering intents. */
 	cm->base.supported_rendering_intents = (1 << WESTON_RENDER_INTENT_PERCEPTUAL) |
-					       (1 << WESTON_RENDER_INTENT_SATURATION) |
+					    /* (1 << WESTON_RENDER_INTENT_SATURATION) | */
 					       (1 << WESTON_RENDER_INTENT_ABSOLUTE) |
 					       (1 << WESTON_RENDER_INTENT_RELATIVE) |
 					       (1 << WESTON_RENDER_INTENT_RELATIVE_BPC);
 
-	/* We support all primaries named. */
 	cm->base.supported_primaries_named = (1 << WESTON_PRIMARIES_CICP_SRGB) |
 					     (1 << WESTON_PRIMARIES_CICP_PAL_M) |
 					     (1 << WESTON_PRIMARIES_CICP_PAL) |
@@ -542,18 +539,10 @@ weston_color_manager_create(struct weston_compositor *compositor)
 					     (1 << WESTON_PRIMARIES_CICP_DISPLAY_P3) |
 					     (1 << WESTON_PRIMARIES_ADOBE_RGB);
 
-	/**
-	 * TODO: this is a lie just to make the color-management-parametric
-	 * tests to work. Without this the tests would be much more limited. We
-	 * actually need to implement such TF's. There's no problem doing that,
-	 * as parametric color profiles themselves are still unsupported.
-	 */
-
-	/* We need to implement each tf, and we support only a few of them. */
 	cm->base.supported_tf_named = (1 << WESTON_TF_GAMMA22) |
 				      (1 << WESTON_TF_GAMMA28) |
-				      (1 << WESTON_TF_SRGB) |
-				      (1 << WESTON_TF_ST2084_PQ);
+				      (1 << WESTON_TF_ST2084_PQ) |
+				      (1 << WESTON_TF_EXT_LINEAR);
 
 	wl_list_init(&cm->color_transform_list);
 	wl_list_init(&cm->color_profile_list);
