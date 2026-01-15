@@ -103,8 +103,8 @@ weston_v3f_dot_v3f(struct weston_vec3f a, struct weston_vec3f b)
  * values come first, then all G values, then all B values.
  *
  * \param planar The destination array for planar data, must have space for 3 * len floats
- * \param arr Array of RGB triplets as vec3f structs
- * \param len Number of RGB triplets in the array
+ * \param arr Array of RGB triplets as vec3f structs, must have space for len vec3f
+ * \param len Number of RGB triplets in the vec3f array
  */
 static inline void
 weston_v3f_array_to_planar(float *planar, const struct weston_vec3f *arr, size_t len)
@@ -115,6 +115,29 @@ weston_v3f_array_to_planar(float *planar, const struct weston_vec3f *arr, size_t
 		planar[i          ] = arr[i].r;
 		planar[i +     len] = arr[i].g;
 		planar[i + 2 * len] = arr[i].b;
+	}
+}
+
+/**
+ * Convert a planar format array into an array of vec3f
+ *
+ * The opposite of weston_v3f_array_to_planar(). This takes a planar format
+ * array where all R values come first, then all G values, then all B values,
+ * and converts it into an array of RGB triplets.
+ *
+ * \param arr The destination array for vec3f data, must have space for len vec3f
+ * \param planar Array of planar format, must have space for 3 * len floats
+ * \param len Number of RGB triplets in the vec3f array
+ */
+static inline void
+weston_v3f_array_from_planar(struct weston_vec3f *arr, const float *planar, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		arr[i].r = planar[i          ];
+		arr[i].g = planar[i +     len];
+		arr[i].b = planar[i + 2 * len];
 	}
 }
 

@@ -108,7 +108,9 @@ drm_output_try_paint_node_on_plane(struct drm_plane *plane,
 				   struct drm_output_state *output_state,
 				   struct weston_paint_node *node,
 				   enum drm_output_propose_state_mode mode,
-				   struct drm_fb *fb, uint64_t zpos)
+				   struct drm_fb *fb,
+				   struct drm_color_pipeline_state *pipeline_state,
+				   uint64_t zpos)
 {
 	struct drm_output *output = output_state->output;
 	struct weston_view *ev = node->view;
@@ -128,6 +130,9 @@ drm_output_try_paint_node_on_plane(struct drm_plane *plane,
 	/* we can't have a 'pending' framebuffer as never set one before reaching here */
 	assert(!state->fb);
 	state->output = output;
+
+	drm_color_pipeline_state_destroy(state->pipeline_state);
+	state->pipeline_state = pipeline_state;
 
 	drm_plane_state_coords_for_paint_node(state, node, zpos);
 
@@ -639,6 +644,7 @@ drm_output_find_plane_for_view(struct drm_output_state *state,
 	/* assemble a list with possible candidates */
 	wl_list_for_each(plane, &device->plane_list, link) {
 		const char *p_name = drm_output_get_plane_type_name(plane);
+		struct drm_color_pipeline_state *pipeline_state = NULL;
 		uint64_t zpos;
 		bool mm_underlay_only = false;
 
@@ -700,6 +706,29 @@ drm_output_find_plane_for_view(struct drm_output_state *state,
 			continue;
 		}
 
+		/* If we have a color xform that is not identity, we need to
+		 * be able to offload that to KMS. */
+		if (pnode->surf_xform.transform || !pnode->surf_xform.identity_pipeline) {
+			if (plane->num_color_pipelines == 0) {
+				drm_debug(b, "\t\t\t\t[plane] not trying plane %d: "
+					     "plane has no color pipelines and xform "
+					     "is not identity\n",
+					     plane->plane_id);
+				continue;
+			}
+
+			pipeline_state =
+				drm_color_pipeline_state_from_xform(plane,
+								    pnode->surf_xform.transform,
+								    "\t\t\t\t");
+			if (!pipeline_state) {
+				drm_debug(b, "\t\t\t\t[plane] not trying plane %d: "
+					     "not compatible with surface color xform\n",
+					     plane->plane_id);
+				continue;
+			}
+		}
+
 		/* Pre-judge whether the plane will be set as underlay plane. If so, start
 		 * trying to find underlay plane based on 'current_lowest_zpos_underlay'. */
 		if (!need_underlay) {
@@ -759,7 +788,8 @@ drm_output_find_plane_for_view(struct drm_output_state *state,
 			if (fb)
 				ps = drm_output_try_paint_node_on_plane(plane, state,
 									pnode, mode,
-									fb, zpos);
+									fb, pipeline_state,
+									zpos);
 		}
 
 		if (ps) {
@@ -1194,10 +1224,15 @@ drm_output_propose_state(struct weston_output *output_base,
 			pnode->try_view_on_plane_failure_reasons |=
 				FAILURE_REASONS_OUTPUT_COLOR_EFFECT;
 
-		if (pnode->surf_xform.transform != NULL ||
-		    !pnode->surf_xform.identity_pipeline)
-			pnode->try_view_on_plane_failure_reasons |=
-				FAILURE_REASONS_NO_COLOR_TRANSFORM;
+		if (pnode->surf_xform.transform || !pnode->surf_xform.identity_pipeline) {
+			if (!device->color_pipeline_supported)
+				pnode->try_view_on_plane_failure_reasons |=
+					FAILURE_REASONS_NO_COLOR_TRANSFORM;
+
+			if (!pnode->output->from_blend_to_output_by_backend)
+				pnode->try_view_on_plane_failure_reasons |=
+					FAILURE_REASONS_NO_COLOR_TRANSFORM;
+		}
 
 		/* Since we process views from top to bottom, we know that if
 		 * the view intersects the calculated renderer region, it must

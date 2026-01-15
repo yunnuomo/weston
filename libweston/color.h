@@ -418,8 +418,8 @@ struct weston_color_transform {
 	 */
 	bool
 	(*to_shaper_plus_3dlut)(struct weston_color_transform *xform_base,
-				uint32_t len_shaper, float *shaper,
-				uint32_t len_lut3d, float *lut3d);
+				uint32_t len_shaper, struct weston_vec3f *shaper,
+				uint32_t len_lut3d, struct weston_vec3f *lut3d);
 };
 
 struct weston_cvd_correction {
