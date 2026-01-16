@@ -562,6 +562,8 @@ struct drm_crtc {
 
 	/* CRTC prop WDRM_CRTC_GAMMA_LUT_SIZE */
 	uint32_t lut_size;
+
+	uint64_t background_color;
 };
 
 struct drm_output {
@@ -724,6 +726,9 @@ drm_output_get_plane_type_name(struct drm_plane *p)
 
 struct drm_crtc *
 drm_crtc_find(struct drm_device *device, uint32_t crtc_id);
+
+bool
+drm_crtc_supports_background_color(struct drm_crtc *crtc);
 
 struct drm_head *
 drm_head_find_by_connector(struct drm_backend *backend, struct drm_device *device, uint32_t connector_id);
